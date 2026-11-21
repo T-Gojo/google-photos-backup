@@ -57,7 +57,9 @@ struct AssetExporter {
         for (index, id) in assetIDs.enumerated() {
             let resources = assets[id].map { PHAssetResource.assetResources(for: $0) } ?? []
             let resource = assets[id].flatMap { Self.rendition(of: $0, in: resources) }
-            let upcoming = assets[id] == nil ? pickedFiles[id].flatMap(Self.fileSize) : resource.flatMap(Self.expectedSize)
+            let motion = assets[id].flatMap { asset in resource.flatMap { Self.pairedVideo(of: asset, in: resources, for: $0) } }
+            let upcoming = assets[id] == nil ? pickedFiles[id].flatMap(Self.fileSize)
+                : resource.flatMap(Self.expectedSize).map { $0 + (motion.flatMap(Self.expectedSize) ?? 0) }
             if shouldStop(upcoming) { return }
             guard let asset = assets[id] else {
                 if let file = pickedFiles[id] {
@@ -80,7 +82,9 @@ struct AssetExporter {
                 continue
             }
             let original = resources.first { $0.type == .photo || $0.type == .video }?.originalFilename
-            let filename = ExportNaming.uploadFilename(original: original, rendition: resource.originalFilename)
+            let stillName = ExportNaming.uploadFilename(original: original, rendition: resource.originalFilename)
+            let motionName = MotionPhoto.filename(for: stillName)
+            let filename = motion == nil ? stillName : motionName
             // Read before the export: an edit made while it runs then shows
             // up as newer than the stamp, and is picked up next time.
             let edited = Self.isEdited(resource)
@@ -93,8 +97,15 @@ struct AssetExporter {
                 // cameras must not overwrite each other.
                 let folder = directory.appendingPathComponent(String(index), isDirectory: true)
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                let url = folder.appendingPathComponent(filename)
+                var url = folder.appendingPathComponent(stillName)
+                var name = stillName
                 try await Self.write(resource, to: url)
+                // A Live Photo goes up as one motion photo, still and movie
+                // together; if that cannot be made, as its still alone.
+                if let motion, let made = await Self.motionPhoto(still: url, movie: motion, named: motionName, in: folder) {
+                    url = made
+                    name = motionName
+                }
                 // gpmc sends the file's mtime as the item's timestamp, which
                 // Google Photos falls back on when the file has no EXIF date
                 // (screenshots, many videos).
@@ -102,7 +113,7 @@ struct AssetExporter {
                     try? FileManager.default.setAttributes([.modificationDate: date, .creationDate: date], ofItemAtPath: url.path)
                 }
                 let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
-                finished(id, .success(ExportedAsset(assetID: id, url: url, filename: filename, size: size, stamp: stamp)))
+                finished(id, .success(ExportedAsset(assetID: id, url: url, filename: name, size: size, stamp: stamp)))
             } catch {
                 finished(id, .failure(ExportError(errorDescription: "Export failed: \(error.localizedDescription)")))
             }
@@ -182,7 +193,7 @@ struct AssetExporter {
     }
 
     /// The version Photos shows: the edited rendition when there is one,
-    /// else the original. A Live Photo uploads as its still.
+    /// else the original. A Live Photo's movie is pairedVideo, below.
     static func rendition(of asset: PHAsset, in resources: [PHAssetResource]) -> PHAssetResource? {
         func first(_ types: PHAssetResourceType...) -> PHAssetResource? {
             for type in types { if let match = resources.first(where: { $0.type == type }) { return match } }
@@ -192,6 +203,43 @@ struct AssetExporter {
         case .image: return first(.fullSizePhoto, .photo, .alternatePhoto)
         case .video: return first(.fullSizeVideo, .video)
         default: return resources.first
+        }
+    }
+
+    /// The movie of a Live Photo that Photos plays as one: the edited movie
+    /// beside an edited still, else the original. nil for any other asset,
+    /// and for a Live Photo whose Live was turned off in Photos (it plays,
+    /// and uploads, as a still).
+    static func pairedVideo(of asset: PHAsset, in resources: [PHAssetResource], for still: PHAssetResource) -> PHAssetResource? {
+        guard asset.mediaType == .image, asset.playbackStyle == .livePhoto else { return nil }
+        let order: [PHAssetResourceType] = isEdited(still) ? [.fullSizePairedVideo, .pairedVideo] : [.pairedVideo]
+        for type in order { if let match = resources.first(where: { $0.type == type }) { return match } }
+        return nil
+    }
+
+    /// The Live Photo `still` (already written) and `movie` as one motion
+    /// photo in `folder`, or nil when it could not be made; the still stays
+    /// either way until the motion photo replaces it.
+    private static func motionPhoto(still: URL, movie: PHAssetResource, named name: String, in folder: URL) async -> URL? {
+        let parts = folder.appendingPathComponent("live", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: parts) }
+        do {
+            try FileManager.default.createDirectory(at: parts, withIntermediateDirectories: true)
+            let movieURL = parts.appendingPathComponent(ExportNaming.sanitized(movie.originalFilename))
+            try await write(movie, to: movieURL)
+            let made = parts.appendingPathComponent(ExportNaming.sanitized(name))
+            try await MotionPhotoWriter.write(still: still, movie: movieURL, to: made)
+            let url = folder.appendingPathComponent(ExportNaming.sanitized(name))
+            if url.standardizedFileURL == still.standardizedFileURL {
+                // A still already named …MP: the motion photo takes its place atomically.
+                _ = try FileManager.default.replaceItemAt(still, withItemAt: made)
+            } else {
+                try FileManager.default.moveItem(at: made, to: url)
+                try? FileManager.default.removeItem(at: still)
+            }
+            return url
+        } catch {
+            return nil
         }
     }
 

@@ -2,6 +2,12 @@
 
 What changed in each release, newest first. Downloads and full notes are on the [releases page](https://github.com/ayush5harma/google-photos-backup/releases). Numbers like #49 are GitHub issues.
 
+## Unreleased
+
+- Mac: Live Photos go up as one Google motion photo, still and movie together, so Google Photos plays them. The still is not re-encoded. If the motion photo cannot be made, the still goes up alone, as before. Live Photos already backed up are not sent again.
+- Android: photos keep their location. The app now asks for Android's photo location permission; without it Android blanked the GPS in every photo the app read.
+- Android: a file with no date of its own (a screenshot, a saved image) gets its capture date in Google Photos instead of the time of the backup.
+
 ## 0.6.4 (2026-11-06)
 
 - Mac: uploads are confirmed with Google up to 20 at a time instead of one by one. One account went from about 1.1 to 2.2 photos a second (#72).

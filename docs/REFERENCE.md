@@ -141,6 +141,19 @@ a photo whose edit changed since its backup is uploaded again as edited. A
 favourite, keyword or re-render does not change the stamp's edit identity and
 sends nothing; items backed up before stamps existed only get a stamp.
 
+**Live Photos.** Google Photos never joins a separate still and video into one
+item, so a Live Photo goes up as one Google motion photo
+([Motion Photo format 1.0](https://developer.android.com/media/platform/motion-photo-format)),
+named like `IMG_1234.MP.HEIC`. The still keeps its own encoding: the app adds
+only the format's XMP, and checks the result against the original before
+upload: image count and size, location, capture date, HDR gain map and depth. The movie's video
+and audio are copied into an MP4 without re-encoding and appended (after an
+`mpvd` box for HEIC); the still frame is Apple's still-image time. An edited
+Live Photo uses Photos' edited still and movie. If the motion photo cannot be
+made, or a check fails, the still goes up alone. A Live
+Photo whose Live is turned off in Photos uploads as a still. Live Photos
+backed up before this change are not uploaded again.
+
 ## Connect your Google account
 
 Use the welcome guide's account page, or open **Settings > Account > Sign In with Google** (or **Sign In** on the Overview banner).
@@ -461,8 +474,9 @@ shortcuts.
 
 ## Not done yet
 
-- Live Photos upload as their still image; the motion part is not sent, because
-  gpmc cannot attach it.
+- Live Photos from the iCloud source upload as a still and a separate video,
+  which Google Photos shows as two items. Live Photos from the Mac's Photos
+  library go up as one Google motion photo (see Live Photos above).
 - Google storage-full detection: gpmc 0.9.0 drops the response that tells a
   full account from any other refusal, so the bridge cannot report
   `storage_full`. The app has the wording and an Overview banner ready for it; for

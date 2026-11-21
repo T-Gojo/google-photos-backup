@@ -94,7 +94,7 @@ Android has no automatic backups: nothing uploads until you start it. Battery sa
 
 **iCloud clean-up (experimental, Mac and Windows).** iCloud backups are copy-only unless you turn this on. When you do, the app downloads each original from iCloud and from Google Photos again, checks they match byte for byte, and only then moves the iCloud item to Recently Deleted. You either review a preview and confirm it, or allow automatic runs of up to 100 items. Recently Deleted does not free space right away, and the clean-up has not yet been tested end to end with real deletions.
 
-**Not supported yet:** On the Mac, Live Photos upload as their still image only, and shared albums are skipped. A full Google account shows up as failed items rather than a clear message. The iCloud source may not work with Advanced Data Protection. More limits are in the [reference](docs/REFERENCE.md#not-done-yet).
+**Not supported yet:** On the Mac, shared albums are skipped. A full Google account shows up as failed items rather than a clear message. The iCloud source may not work with Advanced Data Protection, and its Live Photos go up as a still and a separate video. More limits are in the [reference](docs/REFERENCE.md#not-done-yet).
 
 ## Speed
 
