@@ -1,12 +1,17 @@
 package com.photosbackup.data
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.Uri
+import android.os.Build
 import android.os.storage.StorageManager
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.app.NotificationCompat
 import androidx.core.net.toUri
@@ -20,6 +25,7 @@ import com.photosbackup.domain.UploadFailure
 import com.photosbackup.domain.UploadParallelism
 import com.photosbackup.domain.UploadSample
 import java.io.File
+import java.io.InputStream
 import java.security.MessageDigest
 import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
@@ -268,7 +274,7 @@ open class BackupWorker(context: Context, params: WorkerParameters) : Worker(con
         try {
             val digest = MessageDigest.getInstance("SHA-256")
             var bytes = 0L
-            applicationContext.contentResolver.openInputStream(item.uri.toUri()).use { input ->
+            openOriginal(item.uri.toUri()).use { input ->
                 requireNotNull(input) { "Selection is no longer accessible" }
                 temp.outputStream().use { output ->
                     val buffer = ByteArray(1024 * 1024)
@@ -282,6 +288,10 @@ open class BackupWorker(context: Context, params: WorkerParameters) : Worker(con
                     }
                 }
             }
+            // gpmc sends the file's mtime as the item's timestamp, which Google Photos falls back
+            // on when the file has no date of its own (screenshots, many saved images). A staged
+            // copy's mtime is the copy time, so give it the capture time, as the Mac app does.
+            capturedAt(item.uri.toUri())?.let { temp.setLastModified(it) }
             val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
             store.updateFor(generation) { state ->
                 state.copy(items = state.items.map { row ->
@@ -302,6 +312,44 @@ open class BackupWorker(context: Context, params: WorkerParameters) : Worker(con
             return null
         }
     }
+
+    /**
+     * The item's bytes as stored, location included. Android 10+ zeroes the GPS tags in a plain
+     * read unless the app holds ACCESS_MEDIA_LOCATION and asks for the original. Any failure
+     * there (permission denied, a provider that refuses it) falls back to the plain read, which
+     * keeps every other tag, so the worst case is the old behaviour: no location.
+     */
+    private fun openOriginal(uri: Uri): InputStream? {
+        val resolver = applicationContext.contentResolver
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            applicationContext.checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED
+        ) {
+            runCatching { resolver.openInputStream(MediaStore.setRequireOriginal(uri)) }
+                .getOrNull()
+                ?.let { return it }
+        }
+        return resolver.openInputStream(uri)
+    }
+
+    /**
+     * When the item was taken, in epoch milliseconds, or null if its provider does not say.
+     * MediaStore and the photo picker both name it `datetaken` (milliseconds); `date_modified`
+     * (seconds, MediaStore only) is the fallback. The query asks for every column because naming
+     * a column a provider lacks fails the whole query.
+     */
+    private fun capturedAt(uri: Uri): Long? =
+        runCatching {
+                applicationContext.contentResolver.query(uri, null, null, null, null)?.use { row ->
+                    if (!row.moveToFirst()) return@use null
+                    fun long(column: String) =
+                        row.getColumnIndex(column).takeIf { it >= 0 && !row.isNull(it) }
+                            ?.let { row.getLong(it) }?.takeIf { it > 0 }
+                    long(MediaStore.MediaColumns.DATE_TAKEN)
+                        ?: long(MediaStore.MediaColumns.DATE_MODIFIED)?.times(1000)
+                }
+            }
+            .getOrNull()
 
     /** A file that would not delete is removed at the next process start (BackupApplication). */
     private fun discard(staged: StagedItem) {

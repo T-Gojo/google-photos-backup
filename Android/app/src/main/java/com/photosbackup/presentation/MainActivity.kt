@@ -137,6 +137,12 @@ class MainActivity : ComponentActivity() {
                         }
                 }
             }
+        val launchPicker = {
+            picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+        }
+        // Asked before the picker opens; denied, the picker still opens and photos go up without location.
+        val mediaLocationPermission =
+            rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { launchPicker() }
         Scaffold(
             modifier = Modifier.imePadding(),
             contentWindowInsets = WindowInsets.safeDrawing,
@@ -253,11 +259,13 @@ class MainActivity : ComponentActivity() {
                                 it.key.isEmpty() || (it.albumName.isNotBlank() && it.membership != "Added")
                             },
                             onSelect = {
-                                picker.launch(
-                                    PickVisualMediaRequest(
-                                        ActivityResultContracts.PickVisualMedia.ImageAndVideo
-                                    )
+                                if (
+                                    Build.VERSION.SDK_INT >= 29 &&
+                                        checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION) !=
+                                            PackageManager.PERMISSION_GRANTED
                                 )
+                                    mediaLocationPermission.launch(Manifest.permission.ACCESS_MEDIA_LOCATION)
+                                else launchPicker()
                             },
                             onFolders = {
                                 val permissions = when {
@@ -265,10 +273,16 @@ class MainActivity : ComponentActivity() {
                                         Manifest.permission.READ_MEDIA_IMAGES,
                                         Manifest.permission.READ_MEDIA_VIDEO,
                                         Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+                                        Manifest.permission.ACCESS_MEDIA_LOCATION,
                                     )
                                     Build.VERSION.SDK_INT >= 33 -> arrayOf(
                                         Manifest.permission.READ_MEDIA_IMAGES,
                                         Manifest.permission.READ_MEDIA_VIDEO,
+                                        Manifest.permission.ACCESS_MEDIA_LOCATION,
+                                    )
+                                    Build.VERSION.SDK_INT >= 29 -> arrayOf(
+                                        Manifest.permission.READ_EXTERNAL_STORAGE,
+                                        Manifest.permission.ACCESS_MEDIA_LOCATION,
                                     )
                                     else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
                                 }
