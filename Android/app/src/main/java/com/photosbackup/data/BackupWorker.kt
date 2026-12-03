@@ -122,7 +122,9 @@ open class BackupWorker(context: Context, params: WorkerParameters) : Worker(con
     override fun doWork(): Result {
         try {
             setForegroundAsync(foreground()).get()
-            selected = inputData.getStringArray("selection")?.toSet().orEmpty()
+            // Older queued work and synthetic fixtures still carry an inline selection.
+            selected = inputData.getStringArray("selection")?.toSet()
+                ?: BackupSelection(applicationContext).read(id, generation)
             val items = store.state.value.items.filter { it.key.isEmpty() && it.id in selected }
             val pendingMembership = store.state.value.items.any {
                 it.id in selected && it.key.isNotBlank() && it.albumName.isNotBlank() && it.membership != "Added"
@@ -151,6 +153,8 @@ open class BackupWorker(context: Context, params: WorkerParameters) : Worker(con
                 }
             }
         } finally {
+            // WorkManager can rerun stopped work after constraints or process changes.
+            if (!isStopped) BackupSelection(applicationContext).delete(id)
             closeBridge()
             runCatching {
                 store.updateFor(generation) { s ->
@@ -274,7 +278,8 @@ open class BackupWorker(context: Context, params: WorkerParameters) : Worker(con
         try {
             val digest = MessageDigest.getInstance("SHA-256")
             var bytes = 0L
-            openOriginal(item.uri.toUri()).use { input ->
+            val source = DeviceLibrary(applicationContext).selectedUri(item.uri.toUri())
+            openOriginal(source).use { input ->
                 requireNotNull(input) { "Selection is no longer accessible" }
                 temp.outputStream().use { output ->
                     val buffer = ByteArray(1024 * 1024)
@@ -291,7 +296,7 @@ open class BackupWorker(context: Context, params: WorkerParameters) : Worker(con
             // gpmc sends the file's mtime as the item's timestamp, which Google Photos falls back
             // on when the file has no date of its own (screenshots, many saved images). A staged
             // copy's mtime is the copy time, so give it the capture time, as the Mac app does.
-            capturedAt(item.uri.toUri())?.let { temp.setLastModified(it) }
+            capturedAt(source)?.let { temp.setLastModified(it) }
             val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
             store.updateFor(generation) { state ->
                 state.copy(items = state.items.map { row ->
@@ -424,7 +429,8 @@ open class BackupWorker(context: Context, params: WorkerParameters) : Worker(con
     private fun markKnown(id: String, key: String) =
         store.updateFor(generation) { state ->
             state.copy(items = state.items.map { row ->
-                if (row.id == id) row.copy(key = key, status = "Already backed up", progress = 1f) else row
+                if (row.id == id) row.copy(key = key, status = "Already backed up", progress = 1f,
+                    confirmedAt = row.confirmedAt.takeIf { it > 0 } ?: System.currentTimeMillis()) else row
             })
         }
 
@@ -436,7 +442,7 @@ open class BackupWorker(context: Context, params: WorkerParameters) : Worker(con
     private fun sizeOf(item: MediaItem): Long? =
         runCatching {
                 applicationContext.contentResolver
-                    .query(item.uri.toUri(), arrayOf(OpenableColumns.SIZE), null, null, null)
+                    .query(DeviceLibrary(applicationContext).selectedUri(item.uri.toUri()), arrayOf(OpenableColumns.SIZE), null, null, null)
                     ?.use { if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null }
             }
             .getOrNull()
@@ -546,35 +552,40 @@ open class BackupWorker(context: Context, params: WorkerParameters) : Worker(con
             val store = Store.get(context)
             val current = store.state.value
             if (current.running || current.connecting || current.email == null) return
-            val selection = current.items.filter { it.key.isEmpty() || (it.albumName.isNotBlank() && it.membership != "Added") }.map { it.id }.toTypedArray()
+            val selection = current.items.filter {
+                it.key.isEmpty() || (it.albumName.isNotBlank() && it.membership != "Added")
+            }.map { it.id }
             if (selection.isEmpty()) return
-            store.update { it.copy(running = true, notice = "Waiting for a network connection…") }
-            try {
-                WorkManager.getInstance(context)
-                    .enqueueUniqueWork(
-                        "backup",
-                        ExistingWorkPolicy.KEEP,
-                        OneTimeWorkRequestBuilder<BackupWorker>()
-                            .setInputData(
-                                workDataOf(
-                                    "generation" to current.generation,
-                                    "selection" to selection,
-                                )
-                            )
-                            .setConstraints(
-                                Constraints.Builder()
-                                    .setRequiredNetworkType(NetworkType.CONNECTED)
-                                    .build()
-                            )
-                            .build(),
-                    )
-            } catch (error: Exception) {
+            val request = OneTimeWorkRequestBuilder<BackupWorker>()
+                .setInputData(workDataOf("generation" to current.generation))
+                .setConstraints(
+                    Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+                )
+                .build()
+            val snapshot = BackupSelection(context)
+            fun schedulingFailed() {
+                snapshot.delete(request.id)
                 store.updateFor(current.generation) {
-                    it.copy(
-                        running = false,
-                        notice = "Could not schedule backup. Please try again.",
-                    )
+                    it.copy(running = false, notice = "Could not schedule backup. Please try again.")
                 }
+            }
+            try {
+                snapshot.save(request.id, current.generation, selection)
+                store.update { it.copy(
+                    running = true, notice = "Waiting for a network connection…",
+                    items = BackupGroups.assign(it.items, selection.toSet(), request.id.toString(), System.currentTimeMillis()),
+                ) }
+                val result = WorkManager.getInstance(context)
+                    .enqueueUniqueWork("backup", ExistingWorkPolicy.KEEP, request).result
+                result.addListener({
+                    try {
+                        result.get()
+                    } catch (error: Exception) {
+                        schedulingFailed()
+                    }
+                }, java.util.concurrent.Executor { it.run() })
+            } catch (error: Exception) {
+                schedulingFailed()
             }
         }
 
@@ -689,6 +700,7 @@ class EventListener(
                     status = if (existing) "Already backed up" else "Backed up",
                     key = e.optString("media_key"),
                     progress = 1f,
+                    confirmedAt = item.confirmedAt.takeIf { it > 0 } ?: System.currentTimeMillis(),
                 )
             })
         }

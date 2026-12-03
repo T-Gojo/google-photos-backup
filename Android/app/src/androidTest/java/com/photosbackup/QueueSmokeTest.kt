@@ -53,6 +53,87 @@ class QueueSmokeTest {
     }
 
     @Test
+    fun workerRestoresFrozenSelectionFromDiskAndRemovesItAfterCompletion() {
+        val store = Store.get(context)
+        store.disconnect()
+        store.connect("Email=synthetic%40example.test&Token=synthetic-test-only")
+        val fixture = File(context.cacheDir, "snapshot-fixture.png")
+        Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888).also { bitmap ->
+            fixture.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            bitmap.recycle()
+        }
+        val item = MediaItem("frozen", Uri.fromFile(fixture).toString(), fixture.name)
+        val later = item.copy(id = "later")
+        val generation = store.state.value.generation
+        store.update { it.copy(items = listOf(item, later)) }
+        val executor = Executors.newSingleThreadExecutor()
+        val snapshot = BackupSelection(context)
+        val worker = TestWorkerBuilder<DebugBackupWorker>(context, executor,
+            workDataOf("generation" to generation, "fixture" to "success")).build()
+        snapshot.save(worker.id, generation, listOf(item.id))
+        try {
+            worker.doWork()
+            assertEquals("synthetic-media-key", store.state.value.items.first().key)
+            assertEquals("", store.state.value.items.last().key)
+            try {
+                snapshot.read(worker.id, generation)
+                fail("Completed work must remove its selection snapshot")
+            } catch (_: java.io.FileNotFoundException) {
+                // Expected: the completed run's private snapshot has been removed.
+            }
+        } finally {
+            executor.shutdownNow()
+            fixture.delete()
+            snapshot.delete(worker.id)
+        }
+    }
+
+    @Test
+    fun expiredLocalPickerGrantUsesAuthorizedLibraryAccess() {
+        val store = Store.get(context)
+        store.disconnect()
+        store.connect("Email=synthetic%40example.test&Token=synthetic-test-only")
+        val resolver = context.contentResolver
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "backup-access-test.png")
+            put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png")
+            put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val uri = requireNotNull(resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values))
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888).also { bitmap ->
+                resolver.openOutputStream(uri)!!.use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                bitmap.recycle()
+            }
+            values.clear()
+            values.put(android.provider.MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            val id = android.content.ContentUris.parseId(uri)
+            val pickerUri = "content://media/picker/0/com.android.providers.media.photopicker/media/$id"
+            val library = DeviceLibrary(context)
+            val cloud = Uri.parse("content://media/picker/0/com.google.android.apps.photos.cloudpicker/media/$id")
+            val otherUser = Uri.parse("content://media/picker/99/com.android.providers.media.photopicker/media/$id")
+            assertEquals(cloud, library.selectedUri(cloud))
+            assertEquals(otherUser, library.selectedUri(otherUser))
+            val denied = object : android.content.ContextWrapper(context) {
+                override fun checkSelfPermission(permission: String) = android.content.pm.PackageManager.PERMISSION_DENIED
+            }
+            assertEquals(Uri.parse(pickerUri), DeviceLibrary(denied).selectedUri(Uri.parse(pickerUri)))
+            val item = MediaItem("expired-picker", pickerUri, "backup-access-test.png")
+            store.update { it.copy(items = listOf(item)) }
+            TestWorkerBuilder<DebugBackupWorker>(context, executor, workDataOf(
+                "generation" to store.state.value.generation,
+                "selection" to arrayOf(item.id), "fixture" to "success"
+            )).build().doWork()
+            assertEquals("synthetic-media-key", store.state.value.items.single().key)
+        } finally {
+            executor.shutdownNow()
+            resolver.delete(uri, null, null)
+        }
+    }
+
+    @Test
     fun successRequiresKeyAndCleansStaging() {
         val item = runFixture("success")
         assertEquals("synthetic-media-key", item.key)

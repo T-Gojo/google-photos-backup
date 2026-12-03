@@ -791,6 +791,56 @@ final class AppModel {
         engine.backUp(picked: ids, files: files)
     }
 
+    var importingFinderFiles = false
+    var finderImportMessage: String?
+
+    var canImportFinderFiles: Bool { hasAuthData && isPrimaryActive && !importingFinderFiles }
+
+    /// Finder's file picker is independent of the Photos library permission.
+    func chooseFinderFiles() {
+        guard canImportFinderFiles else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Choose photos and videos to back up"
+        panel.prompt = "Back Up Selected"
+        panel.allowedContentTypes = [.image, .movie, .video]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.begin { [weak self] response in
+            guard response == .OK else { return }
+            Task { @MainActor in await self?.backUpFinderFiles(panel.urls) }
+        }
+    }
+
+    func backUpFinderFiles(_ urls: [URL]) async {
+        guard canImportFinderFiles, !urls.isEmpty else { return }
+        let account = primaryAccount?.id
+        importingFinderFiles = true
+        finderImportMessage = "Preparing selected files…"
+        defer { importingFinderFiles = false }
+        let prepared = await Task.detached(priority: .userInitiated) {
+            FinderFileImport.prepare(urls)
+        }.value
+        guard primaryAccount?.id == account, hasAuthData else {
+            prepared.files.values.forEach(PickedFile.discard)
+            finderImportMessage = "The Google account changed. Choose the files again."
+            return
+        }
+        // An earlier run may already have confirmed these same bytes.
+        let confirmed = primaryAccount.flatMap { record(of: $0.id) }?.uploaded ?? [:]
+        let known = Set(prepared.files.keys.filter { confirmed[$0] != nil })
+        for id in known { if let url = prepared.files[id] { PickedFile.discard(url) } }
+        let pending = prepared.files.filter { !known.contains($0.key) }
+        var details = ["\(pending.count) files queued"]
+        if !known.isEmpty { details.append("\(known.count) already backed up") }
+        if prepared.duplicates > 0 { details.append("\(prepared.duplicates) duplicates skipped") }
+        if prepared.skipped > 0 { details.append("\(prepared.skipped) non-media items skipped") }
+        if prepared.failed > 0 { details.append("\(prepared.failed) files could not be read") }
+        finderImportMessage = details.joined(separator: " · ")
+        log(.photos, finderImportMessage ?? "Finder selection prepared", problem: prepared.failed > 0)
+        if !pending.isEmpty { backUp(picked: pending.keys.sorted(), files: pending) }
+    }
+
     /// The picks that waited, once the primary is active again.
     func releaseHeldPicks() {
         guard isPrimaryActive, !heldPicks.ids.isEmpty else { return }

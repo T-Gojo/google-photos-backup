@@ -70,6 +70,7 @@ Android has no automatic backups: nothing uploads until you start it. Battery sa
 
 - Backs up your whole Photos library or the albums you choose, and **mirrors your albums** as Google Photos albums with the same names.
 - **Several Google accounts** back up side by side, each at its own pace. Send backups to all accounts or only the ones you tick, or back up once to a single account.
+- **Files from Finder:** click **Choose Files…** on Overview, or drag photo and video files onto the Overview window. Files go to your first Google account through the same backup pipeline, without needing Photos-library access. Originals remain in place; the app stages private copies and remembers confirmed file contents so choosing identical bytes again skips another upload. Folders and non-media files are skipped.
 - **Hidden photos** go up only when you pick them with **Choose Photos**. They go only to the first account and never into an album.
 - **Photos you remove from a Google album are never put back.** If more than 25 photos are about to be added to an album that already exists, the app waits for you to add or skip them.
 - **Batch commits:** uploads are confirmed with Google up to 20 at a time, which roughly doubles how fast one account goes.

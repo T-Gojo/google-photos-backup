@@ -6,6 +6,7 @@ import SwiftUI
 struct HomeView: View {
     @Environment(AppModel.self) private var model
     @Binding var section: AppSection
+    @State private var finderDropTargeted = false
 
     private static let albumRowsShown = 5
 
@@ -23,6 +24,18 @@ struct HomeView: View {
             }
             .readablePage()
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay {
+            if finderDropTargeted && model.canImportFinderFiles {
+                RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor, lineWidth: 3)
+                    .padding(8).allowsHitTesting(false)
+            }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard model.canImportFinderFiles, urls.contains(where: \.isFileURL) else { return false }
+            Task { await model.backUpFinderFiles(urls) }
+            return true
+        } isTargeted: { finderDropTargeted = $0 }
         .navigationTitle("Overview")
         .navigationSubtitle(model.windowSubtitle)
     }
@@ -147,6 +160,15 @@ private struct OverviewHero: View {
                 }
                 actions
                     .padding(.top, 8)
+                Text(model.importingFinderFiles ? "Preparing selected files…" :
+                     !model.hasAuthData ? "Sign in to back up files from Finder." :
+                     !model.isPrimaryActive ? "Switch to your first account to choose files." :
+                     "Or drag photos and videos here from Finder.")
+                    .font(.callout).foregroundStyle(.secondary)
+                if let message = model.finderImportMessage, !model.importingFinderFiles {
+                    Text(message).font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer(minLength: 0)
         }
@@ -157,31 +179,46 @@ private struct OverviewHero: View {
     @ViewBuilder
     private var actions: some View {
         let engine = model.engine
-        HStack(spacing: 8) {
-            switch engine.phase {
-            case .paused, .pausing:
-                Button { engine.resume() } label: { Label("Resume", systemImage: "play.fill") }
-                    .buttonStyle(.borderedProminent)
-            case .running, .waiting, .stopping:
-                Button { engine.pauseAfterCurrent() } label: { Label("Pause", systemImage: "pause.fill") }
-                    .disabled(engine.phase != .running)
-                Button(role: .destructive) { model.stopBackup() } label: { Label("Stop", systemImage: "stop.fill") }
-                    .disabled(engine.phase == .stopping)
-            case .idle:
-                if model.hasAuthData {
-                    BackUpNowButton(prominent: true)
-                        .disabled(!model.canReadPhotos && !model.settings.messagesMedia)
-                } else {
-                    Button { model.beginSignIn() } label: { Label("Sign In with Google…", systemImage: "person.crop.circle") }
-                        .buttonStyle(.borderedProminent)
-                }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                backupActions(engine)
             }
-            PickPhotosButton(plain: false) {
-                Label("Choose Photos…", systemImage: "photo.badge.plus")
+            VStack(alignment: .leading, spacing: 8) {
+                backupActions(engine)
             }
-            .help("Back up a hand-picked selection now")
         }
         .controlSize(.large)
+    }
+
+    @ViewBuilder
+    private func backupActions(_ engine: BackupEngine) -> some View {
+        switch engine.phase {
+        case .paused, .pausing:
+            Button { engine.resume() } label: { Label("Resume", systemImage: "play.fill") }
+                .buttonStyle(.borderedProminent)
+        case .running, .waiting, .stopping:
+            Button { engine.pauseAfterCurrent() } label: { Label("Pause", systemImage: "pause.fill") }
+                .disabled(engine.phase != .running)
+            Button(role: .destructive) { model.stopBackup() } label: { Label("Stop", systemImage: "stop.fill") }
+                .disabled(engine.phase == .stopping)
+        case .idle:
+            if model.hasAuthData {
+                BackUpNowButton(prominent: true)
+                    .disabled(!model.canReadPhotos && !model.settings.messagesMedia)
+            } else {
+                Button { model.beginSignIn() } label: { Label("Sign In with Google…", systemImage: "person.crop.circle") }
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        PickPhotosButton(plain: false) {
+            Label("Choose Photos…", systemImage: "photo.badge.plus")
+        }
+        .help("Back up a hand-picked selection now")
+        Button { model.chooseFinderFiles() } label: {
+            Label("Choose Files…", systemImage: "folder.badge.plus")
+        }
+        .disabled(!model.canImportFinderFiles)
+        .help("Choose photos and videos from Finder to back up now")
     }
 
     private func tint(_ status: MenuBarStatus) -> Color {

@@ -6,10 +6,12 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -17,15 +19,18 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -86,6 +91,16 @@ class MainActivity : ComponentActivity() {
         var folders by remember { mutableStateOf<List<DeviceFolder>>(emptyList()) }
         var showFolders by remember { mutableStateOf(false) }
         var loadingFolders by remember { mutableStateOf(false) }
+        var showCleanup by remember { mutableStateOf(false) }
+        var cleanupIds by remember { mutableStateOf(emptySet<String>()) }
+        var activityGroup by rememberSaveable(state.generation) { mutableStateOf<String?>(null) }
+        val groups = BackupGroups.of(state.items)
+        val openedGroup = groups.firstOrNull { it.id == activityGroup }
+        val listState = key(tab, activityGroup) { rememberLazyListState() }
+        BackHandler(enabled = tab == 1 && activityGroup != null) { activityGroup = null }
+        var trashIds by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+        var trashGeneration by rememberSaveable { mutableStateOf("") }
+        val cleanup = remember { LocalCleanup(this@MainActivity) }
         var albumRecovery by remember { mutableStateOf<MediaItem?>(null) }
         DisposableEffect(advanced) {
             if (advanced) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -93,6 +108,17 @@ class MainActivity : ComponentActivity() {
             onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
         }
         val scope = rememberCoroutineScope()
+        val trashLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+            val ids = trashIds.toSet()
+            val generation = trashGeneration
+            trashIds = arrayListOf()
+            if (result.resultCode == RESULT_OK) {
+                scope.launch(Dispatchers.IO) {
+                    runCatching { cleanup.recordResult(store, generation, ids) }
+                        .onFailure { store.updateFor(generation) { it.copy(notice = "Refresh cleanup to check the local trash result.") } }
+                }
+            } else store.updateFor(generation) { it.copy(notice = "Trash request cancelled. Backup history is kept.") }
+        }
         val work by
             WorkManager.getInstance(this)
                 .getWorkInfosForUniqueWorkLiveData("backup")
@@ -167,6 +193,7 @@ class MainActivity : ComponentActivity() {
         ) { padding ->
             LazyColumn(
                 Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
+                state = listState,
                 contentPadding = PaddingValues(24.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
@@ -335,21 +362,59 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 if (tab == 1) {
-                    item {
-                        Text("Confirmed by Google", style = MaterialTheme.typography.titleLarge)
-                        Text(
-                            "An item appears as backed up only after Google returns its media key.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (state.items.isEmpty())
+                    if (openedGroup == null) {
                         item {
-                            Empty(
-                                "No activity yet",
-                                "Your selected items and confirmed backups will appear here.",
-                            )
+                            Text("Backups by date", style = MaterialTheme.typography.titleLarge)
+                            Text("${state.items.count { it.key.isNotBlank() }} uploaded · ${state.items.count { it.key.isBlank() }} left", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                    items(state.items, key = { it.id }) { MediaRow(it, false, {}, {}) }
+                        if (groups.isEmpty()) item { Empty("No backups yet", "Choose media and start a backup to create your first group.") }
+                        groups.forEachIndexed { index, group ->
+                            val day = if (group.id == BackupGroups.PENDING) "Not started" else group.day
+                            val previousDay = groups.getOrNull(index - 1)?.let { if (it.id == BackupGroups.PENDING) "Not started" else it.day }
+                            if (day != previousDay) item(key = "day-${group.id}") {
+                                Text(day, style = MaterialTheme.typography.titleMedium)
+                            }
+                            item(key = group.id) {
+                                ListItem(
+                                    headlineContent = { Text(if (group.id == BackupGroups.PENDING) "Waiting for backup" else group.title) },
+                                    supportingContent = {
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text(group.counts)
+                                            Text("Open to review files and free up phone space", style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    },
+                                    trailingContent = { Icon(Icons.Rounded.ChevronRight, "Open backup group") },
+                                    modifier = Modifier.fillMaxWidth().clickable { activityGroup = group.id },
+                                )
+                                HorizontalDivider()
+                            }
+                        }
+                    } else {
+                        item {
+                            TextButton(onClick = { activityGroup = null }) {
+                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("All backups")
+                            }
+                            Text(if (openedGroup.id == BackupGroups.PENDING) "Waiting for backup" else openedGroup.title, style = MaterialTheme.typography.titleLarge)
+                            if (openedGroup.startedAt > 0) Text(openedGroup.day)
+                            Text(openedGroup.counts, style = MaterialTheme.typography.bodyLarge)
+                            if (openedGroup.id == BackupGroups.EARLIER) Text("Upload dates were not recorded for this earlier history.", style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (Build.VERSION.SDK_INT >= 30) item {
+                            OutlinedButton(onClick = {
+                                cleanupIds = openedGroup.items.map { it.id }.toSet()
+                                showCleanup = true
+                            }, enabled = !busy && openedGroup.uploaded > 0, modifier = Modifier.fillMaxWidth()) {
+                                Icon(Icons.Rounded.DeleteOutline, null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Free up phone space")
+                            }
+                            Text(if (backingUp) "Available after the current backup finishes." else "Only confirmed local originals in this group are offered for cleanup.", style = MaterialTheme.typography.bodySmall)
+                        }
+                        items(openedGroup.items, key = { it.id }) { MediaRow(it, false, {}, {}) }
+                    }
+                    if (state.notice.isNotBlank()) item { Text(state.notice) }
                 }
                 if (tab == 2) {
                     item {
@@ -528,6 +593,21 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        if (showCleanup) CleanupDialog(store, cleanup, cleanupIds, onClose = { showCleanup = false }) { rows, generation ->
+            if (Build.VERSION.SDK_INT >= 30 && !busy && store.state.value.generation == generation && rows.all { it.item.id in cleanupIds }) {
+                runCatching {
+                    val request = android.provider.MediaStore.createTrashRequest(contentResolver, rows.map { it.uri }, true)
+                    trashIds = ArrayList(rows.map { it.item.id })
+                    trashGeneration = generation
+                    trashLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+                    showCleanup = false
+                }.onFailure {
+                    trashIds = arrayListOf()
+                    store.updateFor(generation) { it.copy(notice = "Could not open phone trash confirmation. Check library access and try again.") }
+                    showCleanup = false
+                }
+            }
+        }
         if (showFolders) {
             AlertDialog(
                 onDismissRequest = { showFolders = false },
@@ -624,6 +704,12 @@ internal fun MediaRow(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (item.confirmedAt > 0) Text(
+                    "Confirmed " + java.time.Instant.ofEpochMilli(item.confirmedAt).atZone(java.time.ZoneId.systemDefault())
+                        .format(java.time.format.DateTimeFormatter.ofLocalizedDateTime(java.time.format.FormatStyle.MEDIUM, java.time.format.FormatStyle.SHORT)),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (item.localState.isNotBlank()) Text(item.localState, style = MaterialTheme.typography.bodySmall)
                 if (item.albumName.isNotBlank())
                     Text(
                         "Google album: ${item.albumName} · ${item.membership.ifBlank { "Pending album" }}",

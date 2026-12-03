@@ -2,6 +2,10 @@ package com.photosbackup.data
 
 import android.content.ContentUris
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Process
 import android.os.Build
 import android.provider.MediaStore
 
@@ -24,6 +28,29 @@ class DeviceLibrary(private val context: Context) {
         MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),
         MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString(),
     )
+
+    /** Recover only a previously selected local item after its picker grant was evicted.
+     * MediaStore still enforces the user's current photo/video library permission. Cloud
+     * picker IDs and another Android user's IDs must never be treated as local file IDs.
+     */
+    internal fun selectedUri(uri: Uri): Uri {
+        val paths = uri.pathSegments
+        if (uri.scheme != "content" || uri.authority != MediaStore.AUTHORITY ||
+            paths.size != 5 || paths[0] != "picker" ||
+            paths[1] != (Process.myUid() / 100_000).toString() ||
+            paths[2] != "com.android.providers.media.photopicker" || paths[3] != "media"
+        ) return uri
+        if (context.checkUriPermission(uri, Process.myPid(), Process.myUid(),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED
+        ) return uri
+        val canReadLibrary = if (Build.VERSION.SDK_INT >= 33) {
+            context.checkSelfPermission(android.Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
+                context.checkSelfPermission(android.Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+        } else context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        if (!canReadLibrary) return uri
+        val id = paths[4].toLongOrNull()?.takeIf { it > 0 } ?: return uri
+        return ContentUris.withAppendedId(collection, id)
+    }
 
     fun folders(): List<DeviceFolder> {
         val groups = linkedMapOf<String, Pair<String, Int>>()

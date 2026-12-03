@@ -35,6 +35,10 @@ data class MediaItem(
     val folderId: String = "",
     /** A name-based create may have reached Google before Android crashed. Never retry it blindly. */
     val albumCreation: String = "",
+    val localState: String = "",
+    val backupGroupId: String = "",
+    val backupStartedAt: Long = 0L,
+    val confirmedAt: Long = 0L,
 ) {
     fun json() =
         JSONObject()
@@ -50,6 +54,10 @@ data class MediaItem(
             .put("sha256", sha256)
             .put("folderId", folderId)
             .put("albumCreation", albumCreation)
+            .put("localState", localState)
+            .put("backupGroupId", backupGroupId)
+            .put("backupStartedAt", backupStartedAt)
+            .put("confirmedAt", confirmedAt)
 
     companion object {
         fun from(j: JSONObject) =
@@ -66,6 +74,10 @@ data class MediaItem(
                 j.optString("sha256"),
                 j.optString("folderId"),
                 j.optString("albumCreation"),
+                j.optString("localState"),
+                j.optString("backupGroupId"),
+                j.optLong("backupStartedAt"),
+                j.optLong("confirmedAt"),
             )
     }
 }
@@ -273,7 +285,8 @@ class Store private constructor(private val context: Context) {
                     )
             }
             state.copy(
-                items = state.items.filterNot { it.folderId == folder.id } + refreshed,
+                items = state.items.filterNot { it.folderId == folder.id } +
+                    old.values.filter { previous -> previous.key.isNotBlank() && refreshed.none { it.id == previous.id } } + refreshed,
                 notice = "${refreshed.size} currently accessible items in ${folder.name}. Review before backup.",
             )
         }

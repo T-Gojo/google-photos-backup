@@ -51,8 +51,11 @@ struct AssetExporter {
                 started: (String, String) -> Void,
                 finished: (String, Result<ExportedAsset, Error>) -> Void) async {
         var assets: [String: PHAsset] = [:]
-        PHAsset.fetchAssets(withLocalIdentifiers: assetIDs, options: Self.lookup(includingHidden: includingHidden))
-            .enumerateObjects { asset, _, _ in assets[asset.localIdentifier] = asset }
+        let libraryIDs = assetIDs.filter { !$0.hasPrefix(FinderFileImport.prefix) }
+        if !libraryIDs.isEmpty {
+            PHAsset.fetchAssets(withLocalIdentifiers: libraryIDs, options: Self.lookup(includingHidden: includingHidden))
+                .enumerateObjects { asset, _, _ in assets[asset.localIdentifier] = asset }
+        }
 
         for (index, id) in assetIDs.enumerated() {
             let resources = assets[id].map { PHAssetResource.assetResources(for: $0) } ?? []

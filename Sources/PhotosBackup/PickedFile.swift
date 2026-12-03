@@ -30,7 +30,12 @@ struct PickedFile: Transferable {
         let folder = Self.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         url = folder.appendingPathComponent(file.lastPathComponent)
-        try FileManager.default.copyItem(at: file, to: url)
+        do {
+            try FileManager.default.copyItem(at: file, to: url)
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            throw error
+        }
     }
 
     static func discard(_ url: URL) {

@@ -90,6 +90,27 @@ final class MultiAccountRunTests: XCTestCase {
         }
     }
 
+    func testFinderFilesUploadWithoutPhotoLibraryAccessAndKeepTheirConfirmation() async throws {
+        try keychain.save(Self.credential(Self.first), account: AccountLibrary.legacyKeychainAccount)
+        try scenario(["per_account": true])
+        let model = AppModel()
+        model.settings.automatic = false
+        model.state.selectedAlbumIDs = []
+        let file = runtime.appendingPathComponent("Finder-photo.png")
+        let bytes = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a5qEAAAAASUVORK5CYII=")!
+        try bytes.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        await model.backUpFinderFiles([file])
+        try await settle(model)
+        XCTAssertEqual(try uploads().count, 1)
+        XCTAssertTrue(model.state.uploaded.keys.contains { $0.hasPrefix("finder-file:") })
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        await model.backUpFinderFiles([file])
+        try await settle(model)
+        XCTAssertEqual(try uploads().count, 1, "A repeated Finder selection reuses the saved confirmation")
+        XCTAssertTrue(model.finderImportMessage?.contains("already backed up") == true)
+    }
+
     func testSeveralAccountsGetTheSameItemsAtTheSameTime() async throws {
         let firstID = GoogleSignIn.normalizedEmail(Self.first)
         let secondID = GoogleSignIn.normalizedEmail(Self.second)
